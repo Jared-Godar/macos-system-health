@@ -6,6 +6,15 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Added
 
+- CI: Dependabot PRs now satisfy the label-policy gate. Added a `type:maintenance` label
+  (schema + `labels[]` in `.github/labels.json`, and the live repo) and gave
+  `.github/dependabot.yml`'s github-actions block the full required label set
+  (`type:maintenance`, `area:governance`, `priority:low`, `effort:small`, `status:ready`)
+  plus an assignee. The gate (`scripts/check-label-policy`, #51) requires one label from
+  each of area/priority/type/effort/status and has no bot exemption, so a previously
+  unlabelled Dependabot PR would have failed it. Part of the cross-repo Dependabot-currency
+  rollout (`ecg_anomaly_detection` ADR 0001).
+
 - Governance: the document every future spec is copied from is now conformant, lives
   outside the frozen archive, carries a closure check that can actually fail, and a CI
   check keeps it that way (#67, #68, #99). The executor seed-prompt template moved (via
