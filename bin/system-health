@@ -523,7 +523,7 @@ if [[ "$CHECK_PIP" == "true" ]]; then
       warn "pip found dependency conflicts."
     fi
     if capture_output_timed PIP_OUTDATED "$COMMAND_TIMEOUT" "$PYTHON" -m pip list --outdated --format=columns; then
-      if [[ "$PIP_OUTDATED" == *"Package"* && "$PIP_OUTDATED" == *"Latest"* ]]; then log_output "$PIP_OUTDATED"; warn "Python packages report outdated. In an externally-managed Python (PEP 668, e.g. Homebrew) pip cannot upgrade them here: run 'brew upgrade' for brew-owned packages, and relocate any you pip-installed yourself into a venv or pipx. Do not use pip install --upgrade or --break-system-packages in the managed interpreter."; else log "No outdated Python packages detected."; fi
+      if [[ "$PIP_OUTDATED" == *"Package"* && "$PIP_OUTDATED" == *"Latest"* ]]; then log_output "$PIP_OUTDATED"; log "INFO: Python packages report outdated. In an externally-managed Python (PEP 668, e.g. Homebrew) pip cannot upgrade them here: run 'brew upgrade' for brew-owned packages, and relocate any you pip-installed yourself into a venv or pipx. Do not use pip install --upgrade or --break-system-packages in the managed interpreter."; else log "No outdated Python packages detected."; fi
     else
       log_output "$PIP_OUTDATED"
       [[ $? -ne 124 ]] && warn "Could not check outdated Python packages."
