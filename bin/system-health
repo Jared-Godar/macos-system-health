@@ -225,6 +225,15 @@ capture_output() {
   return "$status"
 }
 
+# Set true by capture_output_timed when a command is killed for exceeding its
+# timeout. Each check section resets it before its timed commands and, after
+# them, promotes the section state to "timeout" so record_check reports
+# "timed_out": true. (Before this fix the poll loop counted a full second per
+# 0.1s sleep — firing at ~1/10th the configured timeout — and the kill set a
+# numeric status that record_check's string comparison never matched, so the
+# timed-out state was both premature and never reported. See #61, #106.)
+SECTION_TIMED_OUT=false
+
 capture_output_timed() {
   local variable="$1" timeout_secs="$2"
   shift 2
@@ -236,53 +245,33 @@ capture_output_timed() {
   "$@" > "$tmpfile" 2>&1 &
   pid=$!
 
-  local elapsed=0
-  while (( elapsed < timeout_secs )); do
+  # Poll every 0.1s up to the real deadline: ten polls per second, so the
+  # command is allowed its full configured wall-clock time before being killed.
+  local polls=0 max_polls=$(( timeout_secs * 10 ))
+  status=0
+  while (( polls < max_polls )); do
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid"
       status=$?
       break
     fi
     sleep 0.1
-    elapsed=$(( elapsed + 1 ))
+    polls=$(( polls + 1 ))
   done
 
   if kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || true
     sleep 0.1
     kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
     status=124
+    SECTION_TIMED_OUT=true
     warn "Command timed out after ${timeout_secs}s."
   fi
 
   output="$(cat "$tmpfile")"
   printf -v "$variable" '%s' "$output"
   return "$status"
-}
-
-# shellcheck disable=SC2329
-execute_with_timeout() {
-  local timeout="$1" output_var="$2" status_var="$3" state_var="$4"
-  shift 4
-  local output status tmpfile
-  tmpfile="$(mktemp)"
-  trap 'rm -f "$tmpfile"' RETURN
-
-  if timeout "$timeout" "$@" > "$tmpfile" 2>&1; then
-    status=0
-    printf -v "$state_var" 'success'
-  else
-    status=$?
-    if (( status == 124 )); then
-      printf -v "$state_var" 'timeout'
-    else
-      printf -v "$state_var" 'failure'
-    fi
-  fi
-
-  output="$(cat "$tmpfile")"
-  printf -v "$output_var" '%s' "$output"
-  printf -v "$status_var" '%d' "$status"
 }
 
 output_json() {
@@ -429,6 +418,7 @@ if [[ "$CHECK_HOMEBREW" == "true" ]]; then
   section "Homebrew"
   TOOL_START_TIME=$(date +%s%N)
   WARNINGS_BEFORE=$WARNINGS
+  SECTION_TIMED_OUT=false
   if have brew; then
     BREW="$(command -v brew)"
     log "Version: $("$BREW" --version | head -n 1)"
@@ -436,14 +426,16 @@ if [[ "$CHECK_HOMEBREW" == "true" ]]; then
     if capture_output_timed DOCTOR "$COMMAND_TIMEOUT" "$BREW" doctor; then
       log_output "$DOCTOR"
     else
+      rc=$?
       log_output "$DOCTOR"
-      [[ $? -ne 124 ]] && warn "Homebrew doctor reported a problem."
+      [[ $rc -ne 124 ]] && warn "Homebrew doctor reported a problem."
     fi
     if capture_output_timed OUTDATED "$COMMAND_TIMEOUT" "$BREW" outdated; then
       if [[ -n "$OUTDATED" ]]; then log_output "$OUTDATED"; warn "Homebrew packages are outdated."; else log "No outdated Homebrew packages."; fi
     else
+      rc=$?
       log_output "$OUTDATED"
-      [[ $? -ne 124 ]] && warn "Could not check outdated Homebrew packages."
+      [[ $rc -ne 124 ]] && warn "Could not check outdated Homebrew packages."
     fi
     if [[ "$MODE" == maintenance ]]; then
       run_logged "$BREW" update || fail "brew update failed."
@@ -458,6 +450,7 @@ if [[ "$CHECK_HOMEBREW" == "true" ]]; then
   TOOL_DURATION=$(( (TOOL_END_TIME - TOOL_START_TIME) / 1000000 ))
   BREW_STATUS="success"
   [[ $WARNINGS -gt $WARNINGS_BEFORE ]] && BREW_STATUS="warning"
+  [[ "$SECTION_TIMED_OUT" == true ]] && BREW_STATUS="timeout"
   record_check "homebrew" "$BREW_STATUS" "$TOOL_DURATION"
 else
   log "Homebrew check is disabled in configuration."
@@ -468,6 +461,7 @@ if [[ "$CHECK_CONDA" == "true" ]]; then
   section "Conda"
   TOOL_START_TIME=$(date +%s%N)
   WARNINGS_BEFORE=$WARNINGS
+  SECTION_TIMED_OUT=false
   if have conda; then
     CONDA="$(command -v conda)"
     log "Version: $("$CONDA" --version 2>&1)"
@@ -476,7 +470,8 @@ if [[ "$CHECK_CONDA" == "true" ]]; then
       if capture_output_timed CONDA_DOCTOR "$COMMAND_TIMEOUT" "$CONDA" doctor; then
         log_output "$CONDA_DOCTOR"
       else
-        warn "conda doctor reported a problem."
+        rc=$?
+        [[ $rc -ne 124 ]] && warn "conda doctor reported a problem."
       fi
     else
       warn "conda doctor is unavailable in this Conda version."
@@ -493,8 +488,9 @@ if [[ "$CHECK_CONDA" == "true" ]]; then
     if capture_output_timed CONDA_EXPORT "$COMMAND_TIMEOUT" "$CONDA" env export -n base --from-history; then
       printf '%s\n' "$CONDA_EXPORT" > "$BACKUP_DIR/conda-base-$STAMP.yml"
     else
+      rc=$?
       log_output "$CONDA_EXPORT"
-      [[ $? -ne 124 ]] && warn "Could not back up the base environment."
+      [[ $rc -ne 124 ]] && warn "Could not back up the base environment."
     fi
     if [[ "$MODE" == maintenance ]]; then run_logged "$CONDA" clean --all --yes || warn "conda clean reported a problem."; fi
   else
@@ -504,6 +500,7 @@ if [[ "$CHECK_CONDA" == "true" ]]; then
   TOOL_DURATION=$(( (TOOL_END_TIME - TOOL_START_TIME) / 1000000 ))
   CONDA_STATUS="success"
   [[ $WARNINGS -gt $WARNINGS_BEFORE ]] && CONDA_STATUS="warning"
+  [[ "$SECTION_TIMED_OUT" == true ]] && CONDA_STATUS="timeout"
   record_check "conda" "$CONDA_STATUS" "$TOOL_DURATION"
 else
   log "Conda check is disabled in configuration."
@@ -514,19 +511,22 @@ if [[ "$CHECK_PIP" == "true" ]]; then
   section "Python"
   TOOL_START_TIME=$(date +%s%N)
   WARNINGS_BEFORE=$WARNINGS
+  SECTION_TIMED_OUT=false
   if have python3; then
     PYTHON="$(command -v python3)"
     log "Version: $("$PYTHON" --version 2>&1)"
     if capture_output_timed PIP_CHECK "$COMMAND_TIMEOUT" "$PYTHON" -m pip check; then
       log_output "$PIP_CHECK"
     else
-      warn "pip found dependency conflicts."
+      rc=$?
+      [[ $rc -ne 124 ]] && warn "pip found dependency conflicts."
     fi
     if capture_output_timed PIP_OUTDATED "$COMMAND_TIMEOUT" "$PYTHON" -m pip list --outdated --format=columns; then
       if [[ "$PIP_OUTDATED" == *"Package"* && "$PIP_OUTDATED" == *"Latest"* ]]; then log_output "$PIP_OUTDATED"; log "INFO: Python packages report outdated. In an externally-managed Python (PEP 668, e.g. Homebrew) pip cannot upgrade them here: run 'brew upgrade' for brew-owned packages, and relocate any you pip-installed yourself into a venv or pipx. Do not use pip install --upgrade or --break-system-packages in the managed interpreter."; else log "No outdated Python packages detected."; fi
     else
+      rc=$?
       log_output "$PIP_OUTDATED"
-      [[ $? -ne 124 ]] && warn "Could not check outdated Python packages."
+      [[ $rc -ne 124 ]] && warn "Could not check outdated Python packages."
     fi
   else
     warn "python3 is not installed or not on PATH."
@@ -535,6 +535,7 @@ if [[ "$CHECK_PIP" == "true" ]]; then
   TOOL_DURATION=$(( (TOOL_END_TIME - TOOL_START_TIME) / 1000000 ))
   PIP_STATUS="success"
   [[ $WARNINGS -gt $WARNINGS_BEFORE ]] && PIP_STATUS="warning"
+  [[ "$SECTION_TIMED_OUT" == true ]] && PIP_STATUS="timeout"
   record_check "pip" "$PIP_STATUS" "$TOOL_DURATION"
 else
   log "Python check is disabled in configuration."

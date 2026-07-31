@@ -217,6 +217,24 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Fixed
 
+- Command timeout: the per-command timeout now honors real wall-clock and reports a
+  distinct timed-out state, and a timeout is no longer misreported as a tool-specific
+  failure (#61, #106). The `capture_output_timed` poll loop counted a full second per
+  `sleep 0.1`, so a configured 30s timeout fired at ~3s and killed healthy commands
+  mid-run (e.g. `brew doctor`); it now polls to the true deadline
+  (`timeout_secs * 10` polls). On a kill it sets a `SECTION_TIMED_OUT` flag that each
+  section promotes to the `timeout` status, so `record_check` reports
+  `"timed_out": true` (previously the loop set a numeric status that the string check
+  never matched, leaving the advertised state unreachable). The six `else`-branch
+  guards that suppress a tool-specific warning on timeout now read `$?` into `rc`
+  *before* any intervening `log_output` (they had been reading `log_output`'s status,
+  so the `-ne 124` guard never fired) — and the two sites that had no guard at all
+  (`conda doctor`, `pip check`) gained one, so a timeout no longer prints a spurious
+  "reported a problem" / "dependency conflicts" warning. The dead
+  `execute_with_timeout` helper (which used the macOS-absent `timeout` binary and was
+  never called) is removed, and an enforcing regression test drives a real timeout and
+  asserts the honored wall-clock, the `timed_out: true` state, and the absence of the
+  spurious warning.
 - Governance/CI: the `quality` gate again verifies the committed executable bit of every file
   a user runs directly, and the repository is no longer half-pinned (#83, #84). **(1) Mode
   coverage (#83):** #81's interpreter pinning (`/bin/bash scripts/check --all`) removed the
