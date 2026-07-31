@@ -82,13 +82,14 @@ STUB
 
 run_health() {
   local case_dir="$1" mode="$2"
+  shift 2
   HOME="$case_dir/home" \
   TMPDIR="$case_dir/tmp" \
   PATH="$case_dir/stubs:/usr/bin:/bin:/usr/sbin:/sbin" \
   CALL_LOG="$case_dir/calls.log" \
   SYSTEM_HEALTH_LOG_DIR="$case_dir/logs" \
   SYSTEM_HEALTH_BACKUP_DIR="$case_dir/backups" \
-    "$ROOT/bin/system-health" "$mode" > "$case_dir/output" 2>&1
+    "$ROOT/bin/system-health" "$mode" "$@" > "$case_dir/output" 2>&1
 }
 
 test_report_boundary_and_redaction() {
@@ -132,6 +133,53 @@ test_failed_check_is_not_outdated() {
   FAIL_BREW_OUTDATED=1 run_health "$case_dir" report
   assert_contains "$case_dir/output" 'Could not check outdated Homebrew packages.'
   assert_not_contains "$case_dir/output" 'Homebrew packages are outdated.'
+}
+
+test_command_timeout_is_enforced_and_reported() {
+  # Regression guard for #61 (the poll loop fired at ~1/10th the configured
+  # timeout and the timed-out state was never reported) and #106 (a timeout was
+  # misreported as a tool-specific failure). A brew-doctor stub that hangs past a
+  # 2s configured timeout must be killed at ~2s, surfaced via the distinct
+  # timeout state, and must NOT emit "Homebrew doctor reported a problem."
+  local case_dir="$TMP_ROOT/timeout"
+  mkdir -p "$case_dir/home/.config/system-health" "$case_dir/tmp"
+  make_stubs "$case_dir/stubs"
+
+  # brew doctor hangs longer than the timeout; other subcommands stay fast.
+  cat > "$case_dir/stubs/brew" <<'STUB'
+#!/usr/bin/env bash
+printf 'brew %s\n' "$*" >> "${CALL_LOG:-/dev/null}"
+case "${1:-}" in
+  --version) echo 'Homebrew 4.0.0' ;;
+  doctor) sleep 5; echo 'unreachable' ;;
+  outdated) : ;;
+  bundle)
+    for argument in "$@"; do
+      case "$argument" in --file=*) : > "${argument#--file=}" ;; esac
+    done
+    ;;
+  update|upgrade|cleanup) : ;;
+esac
+STUB
+  chmod +x "$case_dir/stubs/brew"
+
+  printf 'execution:\n  command_timeout_seconds: 2\n' \
+    > "$case_dir/home/.config/system-health/config.yaml"
+
+  local start end elapsed
+  start=$(date +%s)
+  run_health "$case_dir" report --format json
+  end=$(date +%s)
+  elapsed=$(( end - start ))
+
+  # #106: the timeout is surfaced, and not relabeled as a brew-doctor problem.
+  assert_contains "$case_dir/output" '"message":"Command timed out after 2s."'
+  assert_not_contains "$case_dir/output" 'Homebrew doctor reported a problem'
+  # #61: the distinct timed-out state reaches the JSON for the timed-out check.
+  assert_contains "$case_dir/output" '"homebrew":{"status":"timeout"'
+  assert_contains "$case_dir/output" '"timed_out":true'
+  # #61: the timeout honored real wall-clock (~2s), not ~1/10th of it.
+  (( elapsed >= 2 )) || { printf 'Expected timeout near 2s wall-clock, run took %ss\n' "$elapsed" >&2; CURRENT_TEST_FAILED=1; }
 }
 
 test_invalid_threshold() {
@@ -442,6 +490,7 @@ run_test test_harness_enforces_intermediate_assertions
 run_test test_report_boundary_and_redaction
 run_test test_maintenance_boundary
 run_test test_failed_check_is_not_outdated
+run_test test_command_timeout_is_enforced_and_reported
 run_test test_invalid_threshold
 run_test test_xml_escaping
 run_test test_cleanup_report_mode_no_delete
