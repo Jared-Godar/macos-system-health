@@ -196,11 +196,14 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Changed
 
-- Python check: the "outdated packages" warning now explains that pip cannot upgrade
+- Python check: the "outdated packages" message explains that pip cannot upgrade
   packages in an externally-managed Python (PEP 668, e.g. Homebrew) and splits the two
   real remediations — `brew upgrade` for brew-owned packages, a venv/pipx relocation for
   anything the user pip-installed — instead of a bare "Python packages are outdated" that
-  invites the `pip install --upgrade` command PEP 668 refuses (#102).
+  invites the `pip install --upgrade` command PEP 668 refuses. The message is
+  **informational**, not a warning: because those packages show as outdated on every run
+  with nothing safely actionable via pip, it no longer counts toward the run's warning
+  tally or exit status (#102, #104).
 - Governance: Enable branch protection on main; require status checks before merge (#23).
 
 ### Fixed
