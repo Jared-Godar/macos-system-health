@@ -12,7 +12,7 @@
     },
     "type": {
       "description": "Kind of work or change",
-      "values": ["feature", "bug", "docs", "community-contribution"]
+      "values": ["feature", "bug", "docs", "community-contribution", "maintenance"]
     },
     "effort": {
       "description": "Estimated engineering effort to complete",
@@ -100,6 +100,12 @@
       "name": "type:community-contribution",
       "description": "Community-requested or community-driven task",
       "color": "0e8a16",
+      "category": "type"
+    },
+    {
+      "name": "type:maintenance",
+      "description": "Routine repository or dependency upkeep",
+      "color": "c5def5",
       "category": "type"
     },
     {

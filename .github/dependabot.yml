@@ -1,5 +1,10 @@
 version: 2
 
+# The label-policy gate (scripts/check-label-policy, #51) requires every PR to carry
+# one label from each of area/priority/type/effort/status, and has no bot exemption.
+# Dependabot silently SKIPS unknown labels, so each must exist in .github/labels.json.
+# Every label below is a static, sensible default for a grouped GitHub Actions bump;
+# an alternative (a bot exemption in the gate) is noted in the rollout PR.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -9,3 +14,11 @@ updates:
       github-actions:
         patterns:
           - "*"
+    labels:
+      - "type:maintenance"
+      - "area:governance"
+      - "priority:low"
+      - "effort:small"
+      - "status:ready"
+    assignees:
+      - "Jared-Godar"
